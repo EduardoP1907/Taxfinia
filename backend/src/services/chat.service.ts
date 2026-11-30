@@ -35,6 +35,20 @@ function pct(v: number | null | undefined): string {
   return `${v.toFixed(2)}%`;
 }
 
+// Máximo de periodos mensuales/trimestrales enviados al modelo (los más recientes):
+// cada periodo ocupa ~45 líneas del prompt.
+const MAX_INTERIM_PERIODS = 12;
+
+const MONTHS = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio',
+  'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+
+/** "2026 — Enero", "2026 — T1" o "2026" para un registro de FiscalYear. */
+function periodLabel(fy: { year: number; quarter: number; month: number }): string {
+  if (fy.month > 0) return `${fy.year} — ${MONTHS[fy.month - 1] ?? `Mes ${fy.month}`}`;
+  if (fy.quarter > 0) return `${fy.year} — T${fy.quarter}`;
+  return `${fy.year}`;
+}
+
 // ─── Build system prompt with all company data ────────────────────────────────
 async function buildSystemPrompt(companyId: string): Promise<string> {
   const company = await prisma.company.findUnique({
@@ -67,13 +81,35 @@ async function buildSystemPrompt(companyId: string): Promise<string> {
   if (!company) throw new Error('Empresa no encontrada');
 
   const currency = company.currency || 'EUR';
-  const years = company.fiscalYears.map(fy => fy.year).sort((a, b) => a - b);
+
+  // FiscalYear guarda tanto ejercicios anuales (quarter 0, month 0) como registros
+  // mensuales/trimestrales del mismo año: hay que separarlos para no presentarlos
+  // al modelo como varios "EJERCICIO AAAA" indistinguibles.
+  type Period = (typeof company.fiscalYears)[number];
+  const isAnnual = (fy: Period) => fy.quarter === 0 && fy.month === 0;
+  const hasData = (fy: Period) => !!(fy.balanceSheet || fy.incomeStatement);
+
+  const annual = company.fiscalYears.filter(isAnnual).sort((a, b) => a.year - b.year);
+  const annualWithData = annual.filter(hasData);
+  const emptyYears = annual.filter(fy => !hasData(fy)).map(fy => fy.year);
+  // Mismo criterio que fiscal-close.service: cerrado y con ambos estados financieros
+  const closedYears = annual.filter(fy => fy.closedAt && fy.balanceSheet && fy.incomeStatement).map(fy => fy.year);
+  const lastClosedYear = closedYears.length ? Math.max(...closedYears) : null;
+  const latestAnnualYear = annualWithData.length ? annualWithData[annualWithData.length - 1].year : null;
+
+  const interimAll = company.fiscalYears
+    .filter(fy => !isAnnual(fy) && hasData(fy))
+    .sort((a, b) => a.year - b.year || a.quarter - b.quarter || a.month - b.month);
+  const interim = interimAll.slice(-MAX_INTERIM_PERIODS);
+
+  const yearsLine = annualWithData.length ? annualWithData.map(fy => fy.year).join(', ') : 'ninguno';
 
   let ctx = `Eres PROMETHEIA AI, un analista financiero experto asignado exclusivamente a la empresa "${company.name}".
-Tienes acceso completo a todos sus datos financieros históricos, ratios calculados y proyecciones.
+Tienes acceso a los datos financieros que la empresa ha cargado en la plataforma (detallados abajo), sus ratios calculados y proyecciones.
 Responde siempre en español, de forma clara, directa y profesional.
 Si el usuario pregunta sobre otra empresa, indica que solo tienes información sobre "${company.name}".
 Cuando hagas cálculos o comparaciones, cita los números exactos de los datos que tienes.
+Si te preguntan por un periodo sin datos cargados, dilo explícitamente e indica qué periodos sí tienen datos.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 INFORMACIÓN DE LA EMPRESA
@@ -84,11 +120,19 @@ Sector: ${company.industry || 'No especificado'}
 Actividad: ${company.businessActivity || 'No especificada'}
 País: ${countryName(company.country)}
 Moneda: ${currency}
-Ejercicios disponibles: ${years.join(', ')}
-`;
+Ejercicios anuales con datos: ${yearsLine}`;
+  if (emptyYears.length) ctx += `\nEjercicios anuales creados pero SIN datos cargados: ${emptyYears.join(', ')}`;
+  ctx += `\nÚltimo ejercicio cerrado por el usuario: ${lastClosedYear ?? 'ninguno'}`;
+  if (latestAnnualYear !== null) ctx += `\nEjercicio anual más reciente con datos: ${latestAnnualYear} (úsalo como periodo de referencia salvo que pregunten por otro)`;
+  if (interimAll.length) {
+    ctx += `\nPeriodos mensuales/trimestrales con datos: ${interimAll.length}`
+      + (interimAll.length > interim.length ? ` (se incluyen los ${interim.length} más recientes)` : '')
+      + ` — NO son ejercicios completos; no los compares directamente con cifras anuales.`;
+  }
+  ctx += '\n';
 
-  // ── Financial statements per year ─────────────────────────────────────────
-  for (const fy of company.fiscalYears) {
+  // ── Financial statements per period ───────────────────────────────────────
+  const appendPeriod = (fy: Period, title: string) => {
     const bs = fy.balanceSheet;
     const is = fy.incomeStatement;
     const cf = fy.cashFlow;
@@ -97,7 +141,7 @@ Ejercicios disponibles: ${years.join(', ')}
 
     ctx += `
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-EJERCICIO ${fy.year}
+${title}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`;
 
     if (is) {
@@ -185,6 +229,19 @@ RATIOS CALCULADOS:
   Días de pago:              ${r.daysPayableOutstanding != null ? `${toNum(r.daysPayableOutstanding).toFixed(1)} días` : 'n/d'}
   Z-Score Altman:            ${r.altmanZScore != null ? toNum(r.altmanZScore).toFixed(2) : 'n/d'}`;
     }
+  };
+
+  for (const fy of annualWithData) {
+    appendPeriod(fy, `EJERCICIO ANUAL ${fy.year}${closedYears.includes(fy.year) ? ' (cerrado)' : ''}`);
+  }
+
+  if (interim.length) {
+    ctx += `
+
+════════════════════════════════════════
+PERIODOS MENSUALES / TRIMESTRALES (parciales, no son ejercicios completos)
+════════════════════════════════════════`;
+    for (const fy of interim) appendPeriod(fy, `PERIODO ${periodLabel(fy)}`);
   }
 
   // ── DCF / Projections ─────────────────────────────────────────────────────
