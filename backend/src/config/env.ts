@@ -1,6 +1,8 @@
 import dotenv from 'dotenv';
+import path from 'path';
 
-dotenv.config();
+// Misma ruta que index.ts (backend/.env), sin depender del directorio actual
+dotenv.config({ path: path.join(__dirname, '..', '..', '.env'), override: true });
 
 export const config = {
   port: process.env.PORT || 5000,
@@ -13,7 +15,7 @@ export const config = {
     port: parseInt(process.env.EMAIL_PORT || '587'),
     user: process.env.EMAIL_USER || '',
     password: process.env.EMAIL_PASSWORD || '',
-    from: process.env.EMAIL_FROM || 'PROMETHEIA <noreply@prometheia.com>',
+    from: process.env.EMAIL_FROM || 'PROMETHEIA <No-Reply@prometheia.cl>',
   },
 
   otp: {

@@ -2,7 +2,8 @@ import dotenv from 'dotenv';
 import path from 'path';
 
 // Cargar variables de entorno ANTES de cualquier otra cosa
-dotenv.config({ path: path.join(__dirname, '..', '.env') });
+// override: el .env manda sobre variables heredadas de la terminal o de pm2
+dotenv.config({ path: path.join(__dirname, '..', '.env'), override: true });
 
 import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
