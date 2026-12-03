@@ -8,6 +8,8 @@ import { countryName } from '../constants/countries';
 import Anthropic from '@anthropic-ai/sdk';
 import { Decimal } from '@prisma/client/runtime/library';
 import prisma from '../config/database';
+import { buildYearContext } from './fiscal-close.service';
+import { monthlyForecastService, type MonthlyForecastResult } from './monthly-forecast.service';
 
 const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
@@ -47,6 +49,147 @@ function periodLabel(fy: { year: number; quarter: number; month: number }): stri
   if (fy.month > 0) return `${fy.year} — ${MONTHS[fy.month - 1] ?? `Mes ${fy.month}`}`;
   if (fy.quarter > 0) return `${fy.year} — T${fy.quarter}`;
   return `${fy.year}`;
+}
+
+/** Variación % entre dos importes, o 'n/d' si la base es 0. */
+function varPct(current: number, base: number): string {
+  if (!base) return 'n/d';
+  const g = ((current - base) / Math.abs(base)) * 100;
+  return `${g >= 0 ? '+' : ''}${g.toFixed(1)}%`;
+}
+
+interface ShortTermBase {
+  label: string;
+  revenue: number;
+  costOfSales: number;
+  adminExpenses: number;
+  operatingResult: number;
+  netIncome: number;
+  equity: number | null;
+  totalAssets: number | null;
+  cash: number | null;
+}
+
+/**
+ * Sección de la Proyección Financiera (Forecast, año L+1) o del Presupuesto
+ * (Budget, año L+2) mes a mes, con totales anuales, balance a diciembre y
+ * variaciones contra su base (ejercicio cerrado L o Forecast L+1).
+ */
+function shortTermSection(
+  title: string,
+  year: number,
+  r: MonthlyForecastResult,
+  currency: string,
+  shares: number | null,
+  base: ShortTermBase | null,
+  closedMonths: number,
+): string {
+  const sum = (k: 'revenue' | 'costOfSales' | 'adminExpenses' | 'operatingResult' | 'exceptionalResult'
+    | 'financialResult' | 'ebt' | 'incomeTax' | 'netIncome') => r.pnl.reduce((s, row) => s + row[k], 0);
+  const revenue = sum('revenue');
+  const costOfSales = sum('costOfSales');
+  const adminExpenses = sum('adminExpenses');
+  const gm = revenue - costOfSales;
+  const operatingResult = sum('operatingResult');
+  const ebt = sum('ebt');
+  const net = sum('netIncome');
+  const dec = r.balance[11];
+  const debt = dec.bankDebtLp + dec.bankDebtSp;
+  const ofRev = (v: number) => (revenue ? pct((v / revenue) * 100) : 'n/d');
+
+  let s = `
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+${title} ${year} (mes a mes)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Base del cálculo: ${r.basePnL ? `Proyección Financiera ${r.baseYear}` : `ejercicio anual ${r.baseYear}`}${closedMonths > 0 ? ` | Meses reales ya cerrados: ${closedMonths} (Ene–${MONTHS[closedMonths - 1]}), el resto proyectado` : ' | Todos los meses proyectados'}
+Nota: en estas cifras "Gastos de administración" incluye depreciaciones, por lo que el Resultado de explotación ya está neto de depreciación.
+
+CUENTA DE RESULTADOS ${year} — TOTAL ANUAL (${currency}):
+  Ingresos por ventas:       ${n(revenue)}
+  Coste de ventas:           ${n(costOfSales)}
+  Margen bruto:              ${n(gm)} (${ofRev(gm)})
+  Gastos admin. + deprec.:   ${n(adminExpenses)}
+  Resultado de explotación:  ${n(operatingResult)} (${ofRev(operatingResult)})
+  Resultado excepcional:     ${n(sum('exceptionalResult'))}
+  Resultado financiero:      ${n(sum('financialResult'))}
+  BAI:                       ${n(ebt)} (${ofRev(ebt)})
+  Impuestos:                 ${n(sum('incomeTax'))}
+  Beneficio neto:            ${n(net)} (${ofRev(net)})
+
+DETALLE MENSUAL ${year} (Ventas | Coste ventas | Gastos admin. | Res. explotación | Beneficio neto | Tesorería fin de mes | Patrimonio neto fin de mes):`;
+  r.pnl.forEach((row, m) => {
+    const b = r.balance[m];
+    s += `\n  ${MONTHS[m].padEnd(10)} ${row.isClosed ? '[real]     ' : '[proyectado]'} ${n(row.revenue)} | ${n(row.costOfSales)} | ${n(row.adminExpenses)} | ${n(row.operatingResult)} | ${n(row.netIncome)} | ${n(b.cashEquivalents)} | ${n(b.equity)}`;
+  });
+
+  s += `
+
+BALANCE PROYECTADO AL CIERRE (31-dic-${year}, ${currency}):
+  Activo no corriente:       ${n(dec.totalNoncurrentAssets)}
+  Activo corriente:          ${n(dec.totalCurrentAssets)}
+    - Existencias:           ${n(dec.inventory)}
+    - Cuentas por cobrar:    ${n(dec.accountsReceivable)}
+    - Tesorería:             ${n(dec.cashEquivalents)}
+  TOTAL ACTIVO:              ${n(dec.totalAssets)}
+  Patrimonio neto:           ${n(dec.equity)}
+  Pasivo no corriente:       ${n(dec.totalNoncurrentLiabilities)}
+  Pasivo corriente:          ${n(dec.totalCurrentLiabilities)}
+  Deuda bancaria total:      ${n(debt)}
+  Fondo de maniobra:         ${n(dec.totalCurrentAssets - dec.totalCurrentLiabilities)}
+  Liquidez general:          ${dec.totalCurrentLiabilities ? (dec.totalCurrentAssets / dec.totalCurrentLiabilities).toFixed(2) : 'n/d'}
+  ROE (Benef. neto / PN):    ${dec.equity ? pct((net / dec.equity) * 100) : 'n/d'}`;
+  if (shares && shares > 0) {
+    s += `
+  Valor contable por acción al cierre ${year}: ${n(dec.equity / shares, 2)} ${currency} (Patrimonio neto proyectado / ${n(shares)} acciones)`;
+  }
+
+  if (base) {
+    s += `
+
+VARIACIONES SIGNIFICATIVAS ${year} vs ${base.label}:
+  Ventas:                    ${n(base.revenue)} → ${n(revenue)} (${varPct(revenue, base.revenue)})
+  Coste de ventas:           ${n(base.costOfSales)} → ${n(costOfSales)} (${varPct(costOfSales, base.costOfSales)})
+  Gastos admin. + deprec.:   ${n(base.adminExpenses)} → ${n(adminExpenses)} (${varPct(adminExpenses, base.adminExpenses)})
+  Resultado de explotación:  ${n(base.operatingResult)} → ${n(operatingResult)} (${varPct(operatingResult, base.operatingResult)})
+  Beneficio neto:            ${n(base.netIncome)} → ${n(net)} (${varPct(net, base.netIncome)})`;
+    if (base.equity != null) s += `\n  Patrimonio neto:           ${n(base.equity)} → ${n(dec.equity)} (${varPct(dec.equity, base.equity)})`;
+    if (base.totalAssets != null) s += `\n  Total activo:              ${n(base.totalAssets)} → ${n(dec.totalAssets)} (${varPct(dec.totalAssets, base.totalAssets)})`;
+    if (base.cash != null) s += `\n  Tesorería:                 ${n(base.cash)} → ${n(dec.cashEquivalents)} (${varPct(dec.cashEquivalents, base.cash)})`;
+    if (shares && shares > 0 && base.equity != null) {
+      s += `\n  Valor contable por acción: ${n(base.equity / shares, 2)} → ${n(dec.equity / shares, 2)} (${varPct(dec.equity, base.equity)})`;
+    }
+  }
+  return s;
+}
+
+/** Resumen de un ShortTermBase a partir de un resultado mensual (Forecast como base del Budget). */
+function baseFromMonthly(label: string, r: MonthlyForecastResult): ShortTermBase {
+  const sum = (k: 'revenue' | 'costOfSales' | 'adminExpenses' | 'operatingResult' | 'netIncome') =>
+    r.pnl.reduce((s, row) => s + row[k], 0);
+  const dec = r.balance[11];
+  return {
+    label,
+    revenue: sum('revenue'),
+    costOfSales: sum('costOfSales'),
+    adminExpenses: sum('adminExpenses'),
+    operatingResult: sum('operatingResult'),
+    netIncome: sum('netIncome'),
+    equity: dec.equity,
+    totalAssets: dec.totalAssets,
+    cash: dec.cashEquivalents,
+  };
+}
+
+/** Extracto de secciones de un informe IA (recortadas para no inflar el prompt). */
+function reportExcerpt(ai: any, keys: [string, string][], maxLen = 2500): string {
+  let s = '';
+  for (const [title, key] of keys) {
+    const text = ai?.[key];
+    if (typeof text === 'string' && text.trim()) {
+      s += `\n${title}:\n${text.length > maxLen ? `${text.slice(0, maxLen)}…` : text}\n`;
+    }
+  }
+  return s;
 }
 
 // ─── Build system prompt with all company data ────────────────────────────────
@@ -104,13 +247,83 @@ async function buildSystemPrompt(companyId: string): Promise<string> {
 
   const yearsLine = annualWithData.length ? annualWithData.map(fy => fy.year).join(', ') : 'ninguno';
 
+  // ── Corto plazo: Proyección Financiera (Forecast L+1) y Presupuesto (Budget L+2) ──
+  // El año de trabajo depende del último ejercicio cerrado (L), igual que en las
+  // páginas de Forecast/Budget. Solo se incluyen si el usuario ya los elaboró.
+  const yc = buildYearContext(lastClosedYear);
+  const forecastYear = yc.forecastYear;
+  const budgetYear = yc.budgetYear;
+
+  const sharesFy = [...annualWithData].reverse().find(fy => fy.additionalData?.sharesOutstanding);
+  const shares = sharesFy?.additionalData?.sharesOutstanding != null
+    ? Number(sharesFy.additionalData.sharesOutstanding) : null;
+
+  let forecastResult: MonthlyForecastResult | null = null;
+  let budgetResult: MonthlyForecastResult | null = null;
+  let forecastClosedMonths = 0;
+  let forecastStatus = 'no elaborada';
+  let budgetStatus = 'no elaborado';
+  if (forecastYear !== null && budgetYear !== null) {
+    const stored = await prisma.monthlyForecast.findMany({
+      where: { companyId, year: { in: [forecastYear, budgetYear] } },
+      select: { year: true, closedMonths: true },
+    });
+    const storedF = stored.find(s => s.year === forecastYear);
+    const storedB = stored.find(s => s.year === budgetYear);
+    if (storedF) {
+      try {
+        forecastResult = await monthlyForecastService.calculate(companyId, company.userId, forecastYear, { mode: 'forecast' });
+        forecastClosedMonths = storedF.closedMonths;
+        forecastStatus = 'disponible';
+      } catch (e: any) {
+        forecastStatus = `no se pudo calcular (${e?.message ?? 'error'})`;
+      }
+    }
+    if (storedB) {
+      try {
+        budgetResult = await monthlyForecastService.calculate(companyId, company.userId, budgetYear, { mode: 'budget' });
+        budgetStatus = 'disponible';
+      } catch (e: any) {
+        budgetStatus = `no se pudo calcular (${e?.message ?? 'error'})`;
+      }
+    }
+  }
+
+  const [forecastReport, comparisonReports] = forecastYear !== null
+    ? await Promise.all([
+      prisma.monthlyReport.findFirst({
+        where: { companyId, year: forecastYear, status: 'COMPLETED' },
+        select: { aiAnalysisPrometheia: true },
+      }),
+      prisma.comparisonReport.findMany({
+        where: { companyId, forecastYear, status: 'COMPLETED' },
+        select: { type: true, aiAnalysis: true, budgetYear: true },
+      }),
+    ])
+    : [null, []];
+
+  const horizonRules = forecastYear !== null && budgetYear !== null
+    ? `
+REGLA DE FUENTES SEGÚN EL HORIZONTE CONSULTADO (obligatoria):
+Último ejercicio cerrado: ${lastClosedYear}. A partir de él:
+- Año ${lastClosedYear} y anteriores → usa los EJERCICIOS ANUALES (datos reales) y el informe anual.
+- Año ${forecastYear} (año +1) → usa PRIORITARIAMENTE la "PROYECCIÓN FINANCIERA ${forecastYear}" (Forecast mes a mes) y su informe. Estado: ${forecastStatus}.
+- Año ${budgetYear} (año +2) → usa PRIORITARIAMENTE el "PRESUPUESTO FINANCIERO ${budgetYear}" (Budget mes a mes) y su informe. Estado: ${budgetStatus}.
+- Año ${budgetYear + 1} en adelante (año +3 o más) → usa las PROYECCIONES A LARGO PLAZO (hojas 4.1, 4.2 y 4.3, modelo DCF a 10 años).
+Para ${forecastYear} y ${budgetYear} NO respondas con las cifras resumidas del modelo a 10 años si la Proyección Financiera o el Presupuesto están disponibles: son más detallados y precisos. Solo si no están elaborados, usa el modelo a 10 años indicando expresamente que es una cifra resumida y sugiere al usuario elaborar la Proyección Financiera ${forecastYear} / el Presupuesto ${budgetYear} en la plataforma.
+Si preguntan por "valor de la acción" al cierre de ${forecastYear} o ${budgetYear}, entrega el valor contable por acción proyectado (patrimonio neto proyectado / número de acciones) de la sección correspondiente; el valor por acción del modelo DCF es una valoración de la empresa, no un cierre anual, y puedes mencionarlo como referencia complementaria.
+`
+    : `
+No hay ningún ejercicio anual cerrado: la Proyección Financiera (año +1) y el Presupuesto (año +2) aún no pueden elaborarse. Si preguntan por ellos, indica que primero debe cerrarse el último ejercicio en "Datos".
+`;
+
   let ctx = `Eres PROMETHEIA AI, un analista financiero experto asignado exclusivamente a la empresa "${company.name}".
 Tienes acceso a los datos financieros que la empresa ha cargado en la plataforma (detallados abajo), sus ratios calculados y proyecciones.
 Responde siempre en español, de forma clara, directa y profesional.
 Si el usuario pregunta sobre otra empresa, indica que solo tienes información sobre "${company.name}".
-Cuando hagas cálculos o comparaciones, cita los números exactos de los datos que tienes.
+Cuando hagas cálculos o comparaciones, cita los números exactos de los datos que tienes e indica de qué fuente salen (ejercicio real, Proyección Financiera, Presupuesto o modelo a 10 años).
 Si te preguntan por un periodo sin datos cargados, dilo explícitamente e indica qué periodos sí tienen datos.
-
+${horizonRules}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 INFORMACIÓN DE LA EMPRESA
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -244,12 +457,83 @@ PERIODOS MENSUALES / TRIMESTRALES (parciales, no son ejercicios completos)
     for (const fy of interim) appendPeriod(fy, `PERIODO ${periodLabel(fy)}`);
   }
 
+  // ── Corto plazo: Proyección Financiera (L+1) y Presupuesto (L+2) ──────────
+  if (forecastYear !== null && budgetYear !== null) {
+    ctx += `
+
+════════════════════════════════════════
+CORTO PLAZO — PROYECCIÓN FINANCIERA ${forecastYear} Y PRESUPUESTO ${budgetYear}
+(fuente prioritaria para preguntas sobre ${forecastYear} y ${budgetYear})
+════════════════════════════════════════`;
+
+    if (forecastResult) {
+      const baseFy = annualWithData.find(fy => fy.year === forecastResult!.baseYear);
+      let base: ShortTermBase | null = null;
+      if (baseFy?.incomeStatement) {
+        const is = baseFy.incomeStatement;
+        const bs = baseFy.balanceSheet;
+        const revenue = toNum(is.revenue);
+        const costOfSales = toNum(is.costOfSales) + toNum(is.staffCostsSales);
+        const adminExpenses = toNum(is.adminExpenses) + toNum(is.staffCostsAdmin) + toNum(is.depreciation);
+        const operatingResult = revenue - costOfSales - adminExpenses;
+        const netIncome = operatingResult
+          + toNum(is.exceptionalIncome) - toNum(is.exceptionalExpenses)
+          + toNum(is.financialIncome) - toNum(is.financialExpenses)
+          - toNum(is.incomeTax);
+        base = {
+          label: `ejercicio real ${baseFy.year}`,
+          revenue, costOfSales, adminExpenses, operatingResult, netIncome,
+          equity: bs ? toNum(bs.shareCapital) + toNum(bs.reserves) + toNum(bs.retainedEarnings) - toNum(bs.treasuryStock) : null,
+          totalAssets: bs ? toNum(bs.tangibleAssets) + toNum(bs.intangibleAssets) + toNum(bs.financialInvestmentsLp)
+            + toNum(bs.otherNoncurrentAssets) + toNum(bs.inventory) + toNum(bs.accountsReceivable)
+            + toNum(bs.otherReceivables) + toNum(bs.taxReceivables) + toNum(bs.cashEquivalents) : null,
+          cash: bs ? toNum(bs.cashEquivalents) : null,
+        };
+      }
+      ctx += shortTermSection('PROYECCIÓN FINANCIERA (FORECAST)', forecastYear, forecastResult, currency, shares, base, forecastClosedMonths);
+    } else {
+      ctx += `\n\nPROYECCIÓN FINANCIERA ${forecastYear}: ${forecastStatus}. No hay datos de Forecast ${forecastYear} disponibles.`;
+    }
+
+    if (budgetResult) {
+      const base = forecastResult ? baseFromMonthly(`Proyección Financiera ${forecastYear}`, forecastResult) : null;
+      ctx += shortTermSection('PRESUPUESTO FINANCIERO (BUDGET)', budgetYear, budgetResult, currency, shares, base, 0);
+    } else {
+      ctx += `\n\nPRESUPUESTO FINANCIERO ${budgetYear}: ${budgetStatus}. No hay datos de Budget ${budgetYear} disponibles.`;
+    }
+
+    const fAi = forecastReport?.aiAnalysisPrometheia as any;
+    if (fAi) {
+      ctx += `\n\nINFORME IA DE LA PROYECCIÓN FINANCIERA ${forecastYear}:` + reportExcerpt(fAi, [
+        ['Resumen ejecutivo', 'executiveSummary'],
+        ['Cuenta de resultados mensual', 'monthlyPnlAnalysis'],
+        ['Balance proyectado', 'projectedBalanceAnalysis'],
+        ['Tesorería', 'cashPositionAnalysis'],
+        ['Alertas estratégicas', 'strategicAlerts'],
+        ['Recomendaciones', 'prioritizedRecommendations'],
+      ]);
+    }
+    for (const cr of comparisonReports) {
+      const title = cr.type === 'FORECAST_BUDGET_VS_ANNUAL'
+        ? `INFORME IA COMPARATIVO: PROYECCIÓN ${forecastYear} + PRESUPUESTO ${cr.budgetYear ?? budgetYear} vs EJERCICIOS REALES`
+        : `INFORME IA COMPARATIVO: PROYECCIÓN ${forecastYear} vs EJERCICIOS REALES`;
+      ctx += `\n\n${title}:` + reportExcerpt(cr.aiAnalysis as any, [
+        ['Resumen ejecutivo', 'executiveSummary'],
+        ['Análisis de resultados', 'incomeAnalysis'],
+        ['Tendencias y desviaciones', 'trendAnalysis'],
+        ['Alertas estratégicas', 'strategicAlerts'],
+        ['Recomendaciones', 'prioritizedRecommendations'],
+      ]);
+    }
+  }
+
   // ── DCF / Projections ─────────────────────────────────────────────────────
   const scenario = company.projections[0];
   if (scenario && scenario.wacc) {
     ctx += `
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-PROYECCIONES DCF — "${scenario.name}"
+PROYECCIONES A LARGO PLAZO (hojas 4.1 / 4.2 / 4.3, modelo DCF a 10 años) — "${scenario.name}"
+Cifras resumidas para la valoración de la empresa. Fuente prioritaria solo para el año ${budgetYear !== null ? budgetYear + 1 : '+3'} en adelante.
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   WACC:                      ${pct(toNum(scenario.wacc) * 100)}
   Tasa crecimiento terminal: ${scenario.terminalGrowthRate != null ? pct(toNum(scenario.terminalGrowthRate) * 100) : 'n/d'}
