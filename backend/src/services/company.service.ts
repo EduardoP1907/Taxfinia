@@ -165,7 +165,7 @@ export class CompanyService {
         website: data.website,
         employees: data.employees,
         foundedYear: data.foundedYear,
-        baseYear: data.baseYear,
+        // baseYear se fija al crear la empresa y no se modifica después
         currency: data.country !== undefined || data.currency !== undefined
           ? resolveCurrency(data.country ?? company.country, data.currency ?? company.currency)
           : undefined,

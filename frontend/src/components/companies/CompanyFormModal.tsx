@@ -118,7 +118,8 @@ export const CompanyFormModal: React.FC<CompanyFormModalProps> = ({
         website: formData.website || undefined,
         employees: formData.employees ? parseInt(formData.employees) : undefined,
         foundedYear: formData.foundedYear ? parseInt(formData.foundedYear) : undefined,
-        baseYear: parseInt(formData.baseYear),
+        // El año base solo se fija al crear la empresa; en edición es de solo lectura
+        baseYear: company ? undefined : parseInt(formData.baseYear),
         currency: formData.currency || undefined,
       };
 
@@ -321,6 +322,9 @@ export const CompanyFormModal: React.FC<CompanyFormModalProps> = ({
             value={formData.baseYear}
             onChange={handleChange}
             required
+            readOnly={!!company}
+            title={company ? 'El año base no se puede modificar una vez creada la empresa' : undefined}
+            className={company ? '!bg-slate-100 !text-slate-600 cursor-not-allowed focus:!ring-0 focus:!border-slate-300' : undefined}
           />
 
           <div>
