@@ -2,7 +2,7 @@ import { Request, Response } from 'express';
 import { financialService } from '../services/financial.service';
 import { convertBigIntToString } from '../utils/bigint';
 import { parseImportFile, generateTemplateBuffer } from '../utils/excel-import';
-import { closeFiscalYear, reopenFiscalYear } from '../services/fiscal-close.service';
+import { closeFiscalYear, deleteFiscalYear, reopenFiscalYear } from '../services/fiscal-close.service';
 import { AccessError } from '../services/access.service';
 
 export const financialController = {
@@ -29,6 +29,19 @@ export const financialController = {
       res.status(error instanceof AccessError ? error.status : 500).json({
         success: false,
         error: error instanceof AccessError ? error.message : 'No se pudo reabrir el ejercicio. Inténtalo de nuevo.',
+      });
+    }
+  },
+
+  async deleteFiscalYear(req: Request, res: Response) {
+    try {
+      const result = await deleteFiscalYear(req.params.fiscalYearId, req.user!.userId);
+      res.json({ success: true, data: result, message: `Ejercicio ${result.year} eliminado.` });
+    } catch (error: any) {
+      if (!(error instanceof AccessError)) console.error('Error deleting fiscal year:', error);
+      res.status(error instanceof AccessError ? error.status : 500).json({
+        success: false,
+        error: error instanceof AccessError ? error.message : 'No se pudo eliminar el ejercicio. Inténtalo de nuevo.',
       });
     }
   },
@@ -74,8 +87,8 @@ export const financialController = {
         data: convertBigIntToString(fiscalYear),
       });
     } catch (error: any) {
-      console.error('Error creating fiscal year:', error);
-      res.status(500).json({
+      if (!(error instanceof AccessError)) console.error('Error creating fiscal year:', error);
+      res.status(error instanceof AccessError ? error.status : 500).json({
         success: false,
         error: error.message || 'Error al crear año fiscal',
       });

@@ -41,7 +41,7 @@ EMAIL_USER="..."
 EMAIL_PASSWORD="..."   # Gmail App Password
 EMAIL_HOST="smtp.gmail.com"
 EMAIL_PORT="587"
-EMAIL_FROM="PROMETHEIA <noreply@prometheia.com>"
+EMAIL_FROM="PROMETHEIA <No-Reply@prometheia.cl>"
 OTP_EXPIRATION_MINUTES="10"
 FRONTEND_URL="http://localhost:5173"
 PORT=5000
@@ -79,7 +79,7 @@ Controllers → Services → Prisma (ORM) → PostgreSQL
 
 **Key middleware:**
 - `middlewares/auth.middleware.ts` — JWT validation, attaches `req.user`
-- `middlewares/company-lock.middleware.ts` — Per-fiscal-year lock for ANNUAL data: consolidated years (`FiscalYear.consolidatedAt`, set after AI report or chat use) are read-only, and only years in the window [current year − 5, current year − 1] can be created/edited. Monthly/quarterly records are never locked. Accepts `:companyId` (+ `body.year`) or `:fiscalYearId`
+- `middlewares/company-lock.middleware.ts` — Per-fiscal-year lock for ANNUAL data: consolidated years (`FiscalYear.consolidatedAt`, set after AI report or chat use) are read-only, and non-privileged users cannot create/edit years after the current year (Chile). There is no lower bound: any year can be added as long as the company stays within 5 consecutive annual years. Closing still requires the year to have ended (`annualYearWindow().max`). Monthly/quarterly records are never locked. Accepts `:companyId` (+ `body.year`) or `:fiscalYearId`
 - `middlewares/auth.middleware.ts` — Also enforces read-only mode: write requests from expired (`subscriptionEndsAt` past) or inactive accounts get 403 `{ subscriptionExpired: true }`, except report preview/download-code endpoints
 - `services/access.service.ts` — Single source of the access/anti-fraud rules: Chile-time year, subscription end (31-Dec), privileged users (ADMIN or `isExempt`), annual year window, consolidation, RUT validation (mod 11) and system-wide unique tax ID
 
@@ -114,6 +114,7 @@ User → InviteToken (trial access system)
 **Important model fields:**
 - `FiscalYear.consolidatedAt` — set on annual years after an AI report/chat; those years become read-only (only years ≤ last closed year are consolidated). `Company.isLocked` is legacy (migrated by `scripts/migrate-access-model.ts`)
 - `FiscalYear.closedAt` — the user confirms an annual year as closed ("Cerrar ejercicio" in `/datos`, `POST/DELETE /api/financial/fiscal-years/:fiscalYearId/close`). The latest closed year **L** per company drives the working years, NOT the calendar: annual report = L, Forecast = L+1, Budget = L+2, default projection base = L (older scenarios show an "Actualizar a base L" banner). Logic in `services/fiscal-close.service.ts`; companies expose `yearContext` (frontend helper `utils/yearContext.ts`). If there is no L or L < current year − 2, Forecast/Budget/comparison reports ask the user to close the pending year. Existing data was backfilled by `scripts/migrate-fiscal-close.ts`
+- Annual years per company: max `MAX_ANNUAL_YEARS` (5) and always consecutive, enforced in `financialService.createFiscalYear` for every user (privileged included). `DELETE /api/financial/fiscal-years/:fiscalYearId` (`deleteFiscalYear` in `fiscal-close.service.ts`) really deletes the year and its data: only the first or last year, never the only one, never the latest closed year L (reopen first). Consolidated years can be deleted by every account (they stay non-editable while they exist). `/datos` mirrors these rules in `removeBlockReason`. The `/datos` page has no import button (the backend import endpoint still exists)
 - `User.isActive` — defaults to `false`, except during the trial period: until `OPEN_REGISTRATION_UNTIL` (31-12-2026, `access.service.ts`) registration sets `isActive: true`. Afterwards every new account starts disabled until an admin enables it (`PUT /api/admin/users/:id/active`, emails the user). Disabled users can't log in, `verify-otp` returns `{ pendingActivation }` without a session, and `authMiddleware` answers 401 `{ accountDisabled: true }` to any request (disabling also deletes their sessions). Renewing a subscription does NOT enable the account. `DELETE /api/admin/users/:id` permanently deletes a non-admin account and cascades to all its data (report files in S3/local disk are not removed)
 - `User.subscriptionEndsAt` — always 31-Dec (Chile time) of the paid year; admin renews via `POST /api/admin/users/:id/renew`. `User.isExempt` — no expiry and no locks (managed from the admin panel)
 - Non-privileged users: max `User.maxCompanies` active companies (default 1; admin adjusts it with `PUT /api/admin/users/:id/max-companies`, e.g. one per purchased subscription), tax ID required/valid/unique; name and tax ID are frozen and the company can't be deleted once it has reports or consolidated years

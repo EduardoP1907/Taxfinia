@@ -5,7 +5,7 @@ import { assertAnnualYearWritable, AccessError } from '../services/access.servic
 /**
  * Bloqueo de datos ANUALES por ejercicio (no por empresa):
  *  - Ejercicios consolidados (incluidos en un informe IA o consultados con el asistente) → solo lectura.
- *  - Solo se crean/editan ejercicios cerrados dentro de la ventana [año actual − 5, año actual − 1].
+ *  - No se crean/editan ejercicios futuros (posteriores al año en curso).
  * Los registros trimestrales/mensuales (quarter/month > 0) no se bloquean.
  *
  * Rutas soportadas:

@@ -105,12 +105,8 @@ export async function closeFiscalYear(fiscalYearId: string, userId: string) {
   const user = await getAccessUser(userId);
   if (!user) throw new AccessError('Usuario no encontrado', 401);
   if (!isPrivileged(user)) {
-    const { min, max } = annualYearWindow();
-    if (fy.year > max) {
+    if (fy.year > annualYearWindow().max) {
       throw new AccessError(`El ejercicio ${fy.year} aún no termina: se podrá cerrar a partir del 1 de enero de ${fy.year + 1}.`, 403);
-    }
-    if (fy.year < min) {
-      throw new AccessError(`Solo se pueden cerrar ejercicios entre ${min} y ${max}.`, 403);
     }
   }
 
@@ -142,5 +138,34 @@ export async function reopenFiscalYear(fiscalYearId: string, userId: string) {
   }
 
   await prisma.fiscalYear.update({ where: { id: fy.id }, data: { closedAt: null } });
+  return { year: fy.year, yearContext: await getYearContext(fy.companyId) };
+}
+
+/**
+ * Elimina un ejercicio anual con todos sus datos (balance, P&G, flujos, adicionales, ratios).
+ * Reglas (iguales a las de la tabla de /datos):
+ *  - Solo el primer o el último ejercicio (los años quedan consecutivos) y nunca el único.
+ *  - El último ejercicio cerrado (L) no se elimina: hay que reabrirlo antes.
+ * Aplica a todas las cuentas (también a ejercicios consolidados).
+ */
+export async function deleteFiscalYear(fiscalYearId: string, userId: string) {
+  const fy = await loadOwnedAnnualYear(fiscalYearId, userId);
+
+  const years = (await prisma.fiscalYear.findMany({
+    where: { companyId: fy.companyId, quarter: 0, month: 0 },
+    select: { year: true },
+  })).map(r => r.year);
+  if (years.length <= 1) throw new AccessError('Debes mantener al menos un ejercicio.', 400);
+  const minYear = Math.min(...years);
+  const maxYear = Math.max(...years);
+  if (fy.year !== minYear && fy.year !== maxYear) {
+    throw new AccessError(`Solo puedes eliminar el primer (${minYear}) o el último (${maxYear}) ejercicio, para mantener los años consecutivos.`, 400);
+  }
+
+  if (fy.closedAt && fy.year === (await getLastClosedYear(fy.companyId))) {
+    throw new AccessError(`El ejercicio ${fy.year} es el último cerrado: reábrelo antes de eliminarlo.`, 400);
+  }
+
+  await prisma.fiscalYear.delete({ where: { id: fy.id } });
   return { year: fy.year, yearContext: await getYearContext(fy.companyId) };
 }

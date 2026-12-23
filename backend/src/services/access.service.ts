@@ -2,8 +2,8 @@
  * Reglas de acceso y antifraude:
  *  - Suscripción: vigente hasta el 31-dic del año en curso (hora de Chile). Vencida = solo lectura.
  *  - Usuarios privilegiados (rol ADMIN o isExempt): sin vencimiento ni bloqueos de datos.
- *  - Datos anuales: solo se editan años de la ventana [año actual − 5, año actual − 1]
- *    que no estén consolidados (incluidos en un informe IA o consultados por el asistente).
+ *  - Datos anuales: máximo 5 ejercicios consecutivos hasta el año en curso; se editan
+ *    los que no estén consolidados (incluidos en un informe IA o consultados por el asistente).
  *  - RUT: dígito verificador válido (empresas de Chile) y único en el sistema.
  */
 import prisma from '../config/database';
@@ -113,10 +113,12 @@ export async function assertAnnualYearWritable(
     );
   }
 
-  const { min, max } = annualYearWindow();
-  if (year < min || year > max) {
+  // Cualquier ejercicio hasta el año en curso (el tope de 5 años y la continuidad
+  // los aplica financialService.createFiscalYear)
+  const cy = currentYear();
+  if (year > cy) {
     throw new AccessError(
-      `Solo se pueden cargar ejercicios cerrados entre ${min} y ${max}.`,
+      `No se pueden cargar ejercicios futuros: el último permitido es ${cy}.`,
       403,
       { outOfWindow: true },
     );

@@ -42,6 +42,12 @@ export const financialService = {
     return response.data.data;
   },
 
+  /** Elimina un ejercicio anual (primero o último) con todos sus datos. */
+  async deleteFiscalYear(fiscalYearId: string): Promise<{ year: number; yearContext: YearContext }> {
+    const response = await api.delete(`/financial/fiscal-years/${fiscalYearId}`);
+    return response.data.data;
+  },
+
   async getAnnualFiscalYears(companyId: string): Promise<FiscalYear[]> {
     const all = await financialService.getFiscalYears(companyId);
     return all.filter((fy: any) => (fy.quarter ?? 0) === 0 && (fy.month ?? 0) === 0);

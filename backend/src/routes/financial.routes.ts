@@ -24,6 +24,8 @@ router.post('/companies/:companyId/fiscal-years', companyLockMiddleware, financi
 // (informe = L, Forecast = L+1, Budget = L+2). DELETE revierte un cierre por error.
 router.post('/fiscal-years/:fiscalYearId/close', financialController.closeFiscalYear);
 router.delete('/fiscal-years/:fiscalYearId/close', financialController.reopenFiscalYear);
+// Elimina un ejercicio anual (primero o último) con todos sus datos
+router.delete('/fiscal-years/:fiscalYearId', financialController.deleteFiscalYear);
 
 // ============= BALANCE SHEET =============
 router.get('/fiscal-years/:fiscalYearId/balance-sheet', financialController.getBalanceSheet);

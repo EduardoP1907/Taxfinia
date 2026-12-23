@@ -1,7 +1,7 @@
 import prisma from '../config/database';
 import { Prisma } from '@prisma/client';
 import type { ParsedImportData } from '../utils/excel-import';
-import { assertAnnualYearWritable } from './access.service';
+import { AccessError, MAX_ANNUAL_YEARS, assertAnnualYearWritable } from './access.service';
 
 // Helper para convertir objetos Prisma Decimal a números
 function convertDecimalsToNumbers(data: any): any {
@@ -85,6 +85,20 @@ export const financialService = {
 
     if (existing) {
       return existing;
+    }
+
+    // Ejercicios anuales: máximo MAX_ANNUAL_YEARS por empresa y siempre consecutivos
+    if (quarter === 0 && month === 0) {
+      const years = (await prisma.fiscalYear.findMany({
+        where: { companyId, quarter: 0, month: 0 },
+        select: { year: true },
+      })).map(r => r.year);
+      if (years.length >= MAX_ANNUAL_YEARS) {
+        throw new AccessError(`Ya tienes los ${MAX_ANNUAL_YEARS} ejercicios permitidos. Elimina el más antiguo para agregar otro.`, 400);
+      }
+      if (years.length > 0 && data.year !== Math.max(...years) + 1 && data.year !== Math.min(...years) - 1) {
+        throw new AccessError('Los ejercicios deben ser consecutivos: solo puedes agregar el año siguiente al último o el anterior al primero.', 400);
+      }
     }
 
     return await prisma.fiscalYear.create({

@@ -5,9 +5,8 @@ import { DashboardLayout } from '../../layouts/DashboardLayout';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
 import { PercentInput } from '../../components/ui/PercentInput';
-import { Save, Building2, Plus, Trash2, Lock, Upload, Download, X, Info, CalendarCheck } from 'lucide-react';
+import { Save, Building2, Plus, Trash2, Lock, X, Info, CalendarCheck } from 'lucide-react';
 import { useAccess } from '../../hooks/useAccess';
-import api from '../../services/api';
 import { companyService } from '../../services/company.service';
 import { financialService } from '../../services/financial.service';
 import { useCompanyStore } from '../../store/companyStore';
@@ -118,22 +117,17 @@ export const MultiYearDataEntryPage: React.FC = () => {
   // Mensajes en línea (reemplazan los alert() del navegador)
   const [notice, setNotice] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
 
-  // Reglas de acceso: ejercicios consolidados, ventana de años y suscripción
+  // Reglas de acceso: ejercicios consolidados, años futuros y suscripción
   const { privileged, readOnly, yearWindow } = useAccess();
+  // Año en curso (Chile): último ejercicio que se puede agregar
+  const maxAddableYear = yearWindow.max + 1;
   const lockReasonFor = (year: number, consolidatedAt?: string | null): LockReason => {
     if (privileged) return null;
     if (readOnly) return 'subscription';
     if (consolidatedAt) return 'consolidated';
-    if (year < yearWindow.min || year > yearWindow.max) return 'window';
+    if (year > maxAddableYear) return 'window';
     return null;
   };
-
-  // Estados para importación CSV/Excel
-  const [showImportModal, setShowImportModal] = useState(false);
-  const [importFile, setImportFile] = useState<File | null>(null);
-  const [importing, setImporting] = useState(false);
-  const [importResult, setImportResult] = useState<{ years: number[]; message: string } | null>(null);
-  const [importError, setImportError] = useState('');
 
   useEffect(() => {
     loadAvailableCompanies();
@@ -180,7 +174,7 @@ export const MultiYearDataEntryPage: React.FC = () => {
         const base = companyData.baseYear;
         const defaultYear = privileged
           ? (base || new Date().getFullYear())
-          : (base && base >= yearWindow.min && base <= yearWindow.max ? base : yearWindow.max);
+          : (base && base <= maxAddableYear ? base : yearWindow.max);
         const newYear = await financialService.createFiscalYear(companyId, {
           year: defaultYear,
         });
@@ -224,29 +218,25 @@ export const MultiYearDataEntryPage: React.FC = () => {
   };
 
   // Años que se pueden agregar: consecutivos a los existentes y, salvo
-  // usuarios privilegiados, dentro de la ventana de ejercicios cerrados.
+  // usuarios privilegiados, sin pasar del año en curso.
   const addableYears = (): number[] => {
     if (availableYears.length === 0) return [yearWindow.max];
     const minYear = Math.min(...availableYears);
     const maxYear = Math.max(...availableYears);
-    return [maxYear + 1, minYear - 1].filter(y =>
-      privileged || (y >= yearWindow.min && y <= yearWindow.max));
+    return [maxYear + 1, minYear - 1].filter(y => privileged || y <= maxAddableYear);
   };
-
-  // El máximo de 5 años cuenta solo los ejercicios de la ventana vigente
-  const yearsInWindow = availableYears.filter(y => privileged || (y >= yearWindow.min && y <= yearWindow.max));
 
   const handleAddYear = () => {
     if (!companyId) return;
     setNotice(null);
 
-    if (yearsInWindow.length >= 5) {
-      setNotice({ type: 'error', text: 'Ya tienes los 5 ejercicios permitidos. Cuando cierre el próximo ejercicio podrás agregarlo.' });
+    if (availableYears.length >= 5) {
+      setNotice({ type: 'error', text: 'Ya tienes los 5 ejercicios permitidos. Elimina el más antiguo para agregar otro.' });
       return;
     }
     const options = addableYears();
     if (options.length === 0) {
-      setNotice({ type: 'error', text: `No hay ejercicios nuevos para agregar. El próximo ejercicio cerrado (${yearWindow.max + 1}) se podrá cargar a partir del 1 de enero de ${yearWindow.max + 2}.` });
+      setNotice({ type: 'error', text: `No hay ejercicios nuevos para agregar: no se pueden cargar años posteriores a ${maxAddableYear}.` });
       return;
     }
 
@@ -273,7 +263,7 @@ export const MultiYearDataEntryPage: React.FC = () => {
 
     const options = addableYears();
     if (!options.includes(newYear)) {
-      setAddYearError(`Solo puedes agregar ${options.join(' o ')}: los ejercicios deben ser consecutivos${privileged ? '' : ` y estar entre ${yearWindow.min} y ${yearWindow.max}`}.`);
+      setAddYearError(`Solo puedes agregar ${options.join(' o ')}: los ejercicios deben ser consecutivos${privileged ? '' : ` y no posteriores a ${maxAddableYear}`}.`);
       return;
     }
 
@@ -312,37 +302,53 @@ export const MultiYearDataEntryPage: React.FC = () => {
     }
   };
 
-  const handleRemoveYear = (year: number) => {
-    setNotice(null);
-    if (yearDataList.find(yd => yd.year === year)?.lockReason) {
-      setNotice({ type: 'error', text: `El ejercicio ${year} es de solo lectura y no se puede quitar.` });
-      return;
-    }
-    if (yearDataList.length <= 1) {
-      setNotice({ type: 'error', text: 'Debes mantener al menos un ejercicio.' });
-      return;
-    }
-
-    // Validar que solo se pueda eliminar el primer o último año
+  // Motivo por el que un ejercicio no se puede eliminar (null = se puede). Mismas reglas que el servidor.
+  const removeBlockReason = (year: number): string | null => {
+    if (readOnly) return 'Tu cuenta está en modo solo lectura.';
+    if (yearDataList.length <= 1) return 'Debes mantener al menos un ejercicio.';
     const minYear = Math.min(...availableYears);
     const maxYear = Math.max(...availableYears);
-
     if (year !== minYear && year !== maxYear) {
-      setNotice({ type: 'error', text: `Solo puedes quitar el primer (${minYear}) o el último (${maxYear}) ejercicio, para mantener los años consecutivos.` });
+      return `Solo puedes eliminar el primer (${minYear}) o el último (${maxYear}) ejercicio, para mantener los años consecutivos.`;
+    }
+    const yd = yearDataList.find(y => y.year === year);
+    if (yd?.closedAt && year === company?.yearContext?.lastClosedYear) {
+      return `El ejercicio ${year} es el último cerrado: reábrelo antes de eliminarlo.`;
+    }
+    return null;
+  };
+
+  const handleRemoveYear = (year: number) => {
+    setNotice(null);
+    const reason = removeBlockReason(year);
+    if (reason) {
+      setNotice({ type: 'error', text: reason });
       return;
     }
-
     setYearToRemove(year);
     setShowRemoveYearModal(true);
   };
 
-  const confirmRemoveYear = () => {
+  const confirmRemoveYear = async () => {
     if (yearToRemove === null) return;
-
-    setYearDataList(yearDataList.filter(yd => yd.year !== yearToRemove));
-    setAvailableYears(availableYears.filter(y => y !== yearToRemove));
+    const target = yearDataList.find(yd => yd.year === yearToRemove);
     setShowRemoveYearModal(false);
     setYearToRemove(null);
+    if (!target) return;
+
+    try {
+      setSaving(true);
+      const res = await financialService.deleteFiscalYear(target.fiscalYearId);
+      setYearDataList(prev => prev.filter(yd => yd.year !== res.year));
+      setAvailableYears(prev => prev.filter(y => y !== res.year));
+      refreshYearContext(res.yearContext);
+      setNotice({ type: 'success', text: `Ejercicio ${res.year} eliminado.` });
+    } catch (error) {
+      const msg = (error as { response?: { data?: { error?: string } } })?.response?.data?.error;
+      setNotice({ type: 'error', text: msg || 'No se pudo eliminar el ejercicio. Inténtalo de nuevo.' });
+    } finally {
+      setSaving(false);
+    }
   };
 
   const updateYearData = (year: number, section: 'balance' | 'income' | 'cashflow' | 'additional', field: string, value: string) => {
@@ -530,41 +536,6 @@ export const MultiYearDataEntryPage: React.FC = () => {
     }
   };
 
-  const handleDownloadTemplate = async () => {
-    try {
-      const res = await api.get('/financial/import-template', { responseType: 'blob' });
-      const url = URL.createObjectURL(new Blob([res.data]));
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'plantilla_importacion_prometheia.csv';
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch {
-      setImportError('No se pudo descargar la plantilla. Inténtalo de nuevo.');
-    }
-  };
-
-  const handleImport = async () => {
-    if (!importFile || !companyId) return;
-    setImporting(true);
-    setImportError('');
-    setImportResult(null);
-    try {
-      const form = new FormData();
-      form.append('file', importFile);
-      const res = await api.post(`/financial/import/${companyId}`, form, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      });
-      setImportResult({ years: res.data.years, message: res.data.message });
-      // Reload company data to reflect imported values
-      await loadCompanyData();
-    } catch (e: any) {
-      setImportError(e.response?.data?.error || 'Error al importar el archivo');
-    } finally {
-      setImporting(false);
-    }
-  };
-
   const hasEditableYears = yearDataList.some(yd => !yd.lockReason);
   const lockedYears = yearDataList.filter(yd => yd.lockReason).map(yd => yd.year).sort((x, y) => x - y);
 
@@ -610,10 +581,6 @@ export const MultiYearDataEntryPage: React.FC = () => {
             </div>
             {!readOnly && (
             <div className="flex flex-wrap gap-3">
-              <Button onClick={() => { setImportFile(null); setImportResult(null); setImportError(''); setShowImportModal(true); }} variant="outline" disabled={saving}>
-                <Upload className="w-4 h-4 mr-2" aria-hidden="true" />
-                Importar
-              </Button>
               <Button onClick={handleAddYear} variant="outline" disabled={saving}>
                 <Plus className="w-4 h-4 mr-2" aria-hidden="true" />
                 Agregar Año
@@ -647,9 +614,8 @@ export const MultiYearDataEntryPage: React.FC = () => {
               <Info className="w-5 h-5 text-slate-500 flex-shrink-0 mt-0.5" aria-hidden="true" />
               <p>
                 <strong>Ejercicios de solo lectura: {lockedYears.join(', ')}.</strong>{' '}
-                Los ejercicios incluidos en un informe o consultados con el asistente IA quedan fijos, igual que los
-                anteriores a {yearWindow.min}. Cada año podrás agregar el ejercicio recién cerrado
-                (hoy: hasta {yearWindow.max}).
+                Los ejercicios incluidos en un informe o consultados con el asistente IA no se pueden editar,
+                pero sí eliminar si son el primero o el último (máximo 5 ejercicios).
               </p>
             </div>
           )}
@@ -783,6 +749,7 @@ export const MultiYearDataEntryPage: React.FC = () => {
                 yearDataList={yearDataList}
                 onUpdate={updateYearData}
                 onRemoveYear={handleRemoveYear}
+                canRemoveYear={y => removeBlockReason(y) === null}
                 currency={companyCurrency(company)}
               />
             )}
@@ -791,6 +758,7 @@ export const MultiYearDataEntryPage: React.FC = () => {
                 yearDataList={yearDataList}
                 onUpdate={updateYearData}
                 onRemoveYear={handleRemoveYear}
+                canRemoveYear={y => removeBlockReason(y) === null}
                 currency={companyCurrency(company)}
               />
             )}
@@ -799,6 +767,7 @@ export const MultiYearDataEntryPage: React.FC = () => {
                 yearDataList={yearDataList}
                 onUpdate={updateYearData}
                 onRemoveYear={handleRemoveYear}
+                canRemoveYear={y => removeBlockReason(y) === null}
                 currency={companyCurrency(company)}
               />
             )}
@@ -819,7 +788,7 @@ export const MultiYearDataEntryPage: React.FC = () => {
               </h3>
 
               <p className="text-sm text-gray-600 text-center mb-4">
-                Los ejercicios deben ser consecutivos (máximo 5){privileged ? '' : `, entre ${yearWindow.min} y ${yearWindow.max}`}
+                Los ejercicios deben ser consecutivos (máximo 5){privileged ? '' : `, hasta ${maxAddableYear}`}
               </p>
 
               <div className="mb-6">
@@ -966,14 +935,14 @@ export const MultiYearDataEntryPage: React.FC = () => {
                 <Trash2 className="w-6 h-6 text-red-600" />
               </div>
               <h3 className="text-lg font-semibold text-gray-900 text-center mb-2">
-                Quitar ejercicio de la tabla
+                Eliminar ejercicio
               </h3>
               <p className="text-gray-600 text-center mb-6">
-                ¿Quitar el ejercicio <span className="font-bold text-red-600">{yearToRemove}</span> de la tabla?
+                ¿Eliminar el ejercicio <span className="font-bold text-red-600">{yearToRemove}</span>?
               </p>
               <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-3 mb-6">
                 <p className="text-sm text-yellow-800 text-center">
-                  Los cambios sin guardar de ese ejercicio se perderán. Los datos que ya guardaste no se borran.
+                  Se borrarán todos sus datos guardados (balance, resultados y datos adicionales). Esta acción no se puede deshacer.
                 </p>
               </div>
               <div className="flex gap-3">
@@ -990,7 +959,7 @@ export const MultiYearDataEntryPage: React.FC = () => {
                   onClick={confirmRemoveYear}
                   className="flex-1 px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors font-medium"
                 >
-                  Quitar
+                  Eliminar
                 </button>
               </div>
             </div>
@@ -998,109 +967,6 @@ export const MultiYearDataEntryPage: React.FC = () => {
         </div>
       )}
 
-      {/* Modal para importar CSV/Excel */}
-      {showImportModal && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-xl shadow-xl max-w-md w-full mx-4">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100">
-              <div className="flex items-center gap-2">
-                <Upload className="w-5 h-5 text-amber-500" />
-                <h3 className="text-base font-bold text-slate-900">Importar datos financieros</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowImportModal(false)}
-                aria-label="Cerrar"
-                className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
-              >
-                <X className="w-4 h-4" aria-hidden="true" />
-              </button>
-            </div>
-
-            <div className="p-6 space-y-4">
-              {/* Paso 1: descargar plantilla */}
-              <div className="bg-slate-50 border border-slate-200 rounded-lg p-4">
-                <p className="text-sm font-semibold text-slate-700 mb-1">Paso 1 — Descarga la plantilla</p>
-                <p className="text-xs text-slate-500 mb-3">
-                  Rellena la plantilla CSV con los datos de la empresa y luego súbela aquí. Acepta también archivos Excel (.xlsx).
-                </p>
-                <button
-                  onClick={handleDownloadTemplate}
-                  className="flex items-center gap-2 px-3 py-1.5 border border-slate-300 rounded-lg text-sm font-medium text-slate-700 hover:bg-white hover:border-amber-400 hover:text-amber-700 transition-colors"
-                >
-                  <Download className="w-4 h-4" />
-                  Descargar plantilla CSV
-                </button>
-              </div>
-
-              {/* Paso 2: subir archivo */}
-              <div>
-                <p className="text-sm font-semibold text-slate-700 mb-2">Paso 2 — Sube el archivo completado</p>
-                <label className="block w-full border-2 border-dashed border-slate-200 rounded-lg p-6 text-center cursor-pointer hover:border-amber-400 transition-colors group">
-                  <input
-                    type="file"
-                    accept=".csv,.xlsx,.xls"
-                    className="hidden"
-                    onChange={e => {
-                      setImportFile(e.target.files?.[0] || null);
-                      setImportResult(null);
-                      setImportError('');
-                    }}
-                  />
-                  {importFile ? (
-                    <div className="flex items-center justify-center gap-2 text-sm text-slate-700">
-                      <Upload className="w-4 h-4 text-amber-500" />
-                      <span className="font-medium truncate max-w-[220px]">{importFile.name}</span>
-                    </div>
-                  ) : (
-                    <div className="text-sm text-slate-400 group-hover:text-amber-600 transition-colors">
-                      <Upload className="w-5 h-5 mx-auto mb-1" />
-                      Haz clic para seleccionar un archivo (.csv, .xlsx)
-                    </div>
-                  )}
-                </label>
-              </div>
-
-              {/* Resultados */}
-              {importResult && (
-                <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-4 py-3">
-                  <p className="text-sm font-semibold text-emerald-700">{importResult.message}</p>
-                  <p className="text-xs text-emerald-600 mt-0.5">
-                    Ejercicios importados: {importResult.years.join(', ')}
-                  </p>
-                </div>
-              )}
-              {importError && (
-                <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-sm text-red-600">
-                  {importError}
-                </div>
-              )}
-            </div>
-
-            <div className="px-6 pb-5 flex justify-end gap-3">
-              <button
-                onClick={() => setShowImportModal(false)}
-                className="px-4 py-2 text-sm font-medium text-slate-600 hover:text-slate-900 transition-colors"
-              >
-                {importResult ? 'Cerrar' : 'Cancelar'}
-              </button>
-              {!importResult && (
-                <button
-                  onClick={handleImport}
-                  disabled={!importFile || importing}
-                  className="flex items-center gap-2 px-4 py-2 bg-slate-900 text-white text-sm font-semibold rounded-lg hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                >
-                  {importing ? (
-                    <><span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin" />Importando…</>
-                  ) : (
-                    <><Upload className="w-4 h-4" />Importar</>
-                  )}
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
     </DashboardLayout>
   );
 };
@@ -1175,10 +1041,11 @@ interface TableProps {
   yearDataList: YearData[];
   onUpdate: (year: number, section: 'balance' | 'income' | 'cashflow' | 'additional', field: string, value: string) => void;
   onRemoveYear: (year: number) => void;
+  canRemoveYear: (year: number) => boolean;
   currency: string;
 }
 
-const BalanceSheetTable: React.FC<TableProps> = ({ yearDataList, onUpdate, onRemoveYear }) => {
+const BalanceSheetTable: React.FC<TableProps> = ({ yearDataList, onUpdate, onRemoveYear, canRemoveYear }) => {
   const balanceFields = [
     // ACTIVO
     { section: 'ACTIVO', isBold: true, bgClass: 'bg-gray-200' },
@@ -1271,13 +1138,13 @@ const BalanceSheetTable: React.FC<TableProps> = ({ yearDataList, onUpdate, onRem
                     />
                   )}
                 </span>
-                {yearDataList.length > 1 && !yearData.lockReason && (
+                {canRemoveYear(yearData.year) && (
                   <button
                     type="button"
                     onClick={() => onRemoveYear(yearData.year)}
                     className="text-red-500 hover:text-red-700"
-                    title="Quitar año de la tabla"
-                    aria-label={`Quitar el año ${yearData.year} de la tabla`}
+                    title="Eliminar ejercicio"
+                    aria-label={`Eliminar el ejercicio ${yearData.year}`}
                   >
                     <Trash2 className="w-4 h-4" aria-hidden="true" />
                   </button>
@@ -1366,7 +1233,7 @@ const BalanceSheetTable: React.FC<TableProps> = ({ yearDataList, onUpdate, onRem
 };
 
 // ==================== INCOME STATEMENT TABLE ====================
-const IncomeStatementTable: React.FC<TableProps> = ({ yearDataList, onUpdate, onRemoveYear }) => {
+const IncomeStatementTable: React.FC<TableProps> = ({ yearDataList, onUpdate, onRemoveYear, canRemoveYear }) => {
   const incomeFields = [
     { section: 'CUENTA DE PÉRDIDAS Y GANANCIAS', isBold: true, bgClass: 'bg-gray-200' },
 
@@ -1471,13 +1338,13 @@ const IncomeStatementTable: React.FC<TableProps> = ({ yearDataList, onUpdate, on
                     />
                   )}
                 </span>
-                {yearDataList.length > 1 && !yearData.lockReason && (
+                {canRemoveYear(yearData.year) && (
                   <button
                     type="button"
                     onClick={() => onRemoveYear(yearData.year)}
                     className="text-red-500 hover:text-red-700"
-                    title="Quitar año de la tabla"
-                    aria-label={`Quitar el año ${yearData.year} de la tabla`}
+                    title="Eliminar ejercicio"
+                    aria-label={`Eliminar el ejercicio ${yearData.year}`}
                   >
                     <Trash2 className="w-4 h-4" aria-hidden="true" />
                   </button>
@@ -1523,7 +1390,7 @@ const IncomeStatementTable: React.FC<TableProps> = ({ yearDataList, onUpdate, on
 };
 
 // ==================== ADDITIONAL DATA TABLE ====================
-const AdditionalDataTable: React.FC<TableProps> = ({ yearDataList, onUpdate, onRemoveYear }) => {
+const AdditionalDataTable: React.FC<TableProps> = ({ yearDataList, onUpdate, onRemoveYear, canRemoveYear }) => {
   const additionalFields = [
     { section: 'ACCIONES Y MERCADO', isBold: true, bgClass: 'bg-blue-100' },
     { label: 'Número de acciones/participaciones', field: 'sharesOutstanding', indent: true, isInteger: true },
@@ -1569,13 +1436,13 @@ const AdditionalDataTable: React.FC<TableProps> = ({ yearDataList, onUpdate, onR
                     />
                   )}
                 </span>
-                {yearDataList.length > 1 && !yearData.lockReason && (
+                {canRemoveYear(yearData.year) && (
                   <button
                     type="button"
                     onClick={() => onRemoveYear(yearData.year)}
                     className="text-red-500 hover:text-red-700"
-                    title="Quitar año de la tabla"
-                    aria-label={`Quitar el año ${yearData.year} de la tabla`}
+                    title="Eliminar ejercicio"
+                    aria-label={`Eliminar el ejercicio ${yearData.year}`}
                   >
                     <Trash2 className="w-4 h-4" aria-hidden="true" />
                   </button>

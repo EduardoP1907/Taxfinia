@@ -42,7 +42,6 @@ export const sectionId = (number: string) => `s-${number.replace(/\./g, '-')}`;
 export function buildManual(cy: number) {
   const prev = cy - 1;
   const next = cy + 1;
-  const win = `${cy - 5} a ${cy - 1}`;
 
   const sections: ManualSection[] = [
     {
@@ -252,7 +251,7 @@ export function buildManual(cy: number) {
     },
     {
       id: sectionId('5'), number: '5', title: 'Ingreso de datos financieros anuales',
-      summary: 'Cargar balance, pérdidas y ganancias y datos adicionales; importar desde plantilla.',
+      summary: 'Cargar balance, pérdidas y ganancias y datos adicionales.',
       link: { to: '/datos', label: 'Ir a Datos Financieros', scoped: true },
       blocks: [{ type: 'p', text: 'Los estados financieros se cargan en Análisis Financiero → «Datos Financieros», con un ejercicio por columna. Puede cargar hasta 5 ejercicios; se recomiendan entre 3 y 5 para tener análisis de tendencias y proyecciones confiables.' }],
       subsections: [
@@ -269,11 +268,13 @@ export function buildManual(cy: number) {
           ],
         },
         {
-          id: sectionId('5.2'), number: '5.2', title: 'Agregar y quitar años',
+          id: sectionId('5.2'), number: '5.2', title: 'Agregar y eliminar años',
           blocks: [{
             type: 'list', items: [
-              `Solo se pueden agregar ejercicios cerrados dentro de la ventana permitida [[6.1]]. En ${cy} son los años ${win}.`,
-              'Para quitar un año use el botón de la cabecera de su columna. Solo puede quitar el primero o el último, para que los años sigan siendo consecutivos.',
+              `Puede agregar el año siguiente al último o el anterior al primero, sin pasar del año en curso (${cy}) [[6.1]].`,
+              'El máximo es de 5 ejercicios. Para agregar uno nuevo cuando ya tiene 5, elimine primero el más antiguo.',
+              'Para eliminar un año use el botón de la cabecera de su columna. Solo puede eliminar el primero o el último, para que los años sigan siendo consecutivos. Se borran todos sus datos guardados.',
+              'No se puede eliminar el último ejercicio cerrado: reábralo antes. Los ejercicios consolidados [[6.2]] no se pueden editar, pero sí eliminar.',
             ],
           }],
         },
@@ -301,22 +302,7 @@ export function buildManual(cy: number) {
           blocks: [{ type: 'p', text: 'Estos datos alimentan los ratios de mercado, productividad y actividad. Si no los tiene, déjelos en cero: esos ratios aparecerán como no disponibles.' }],
         },
         {
-          id: sectionId('5.6'), number: '5.6', title: 'Importar desde plantilla',
-          blocks: [
-            {
-              type: 'steps', items: [
-                'Presione «Importar».',
-                'Paso 1 — Descarga la plantilla: presione «Descargar plantilla CSV» (archivo plantilla_importacion_prometheia.csv).',
-                'Complete la plantilla en Excel con los datos de cada ejercicio, sin cambiar los nombres de las filas.',
-                'Paso 2 — Sube el archivo completado: elija el archivo (.csv, .xlsx o .xls) y presione «Importar».',
-                'Revise en la tabla que los valores hayan quedado en su lugar y que el balance cuadre.',
-              ],
-            },
-            { type: 'p', text: 'La importación respeta las mismas reglas que la carga manual: no escribe en años de solo lectura ni fuera de la ventana permitida.' },
-          ],
-        },
-        {
-          id: sectionId('5.7'), number: '5.7', title: 'Consejos de carga',
+          id: sectionId('5.6'), number: '5.6', title: 'Consejos de carga',
           blocks: [{
             type: 'list', items: [
               'Use los estados financieros auditados o presentados al SII; mezcle lo menos posible fuentes distintas.',
@@ -330,19 +316,12 @@ export function buildManual(cy: number) {
     {
       id: sectionId('6'), number: '6', title: 'Ejercicios editables y consolidación',
       summary: 'Qué años se pueden cargar y cuándo un ejercicio queda en solo lectura.',
-      blocks: [{ type: 'p', text: 'Un ejercicio anual se puede editar solo si está dentro de los últimos 5 años cerrados y todavía no ha sido emitido el informe final.' }],
+      blocks: [{ type: 'p', text: 'Cada empresa puede tener hasta 5 ejercicios anuales consecutivos. Un ejercicio se puede editar mientras no se haya usado en un informe ni con el asistente IA.' }],
       subsections: [
         {
-          id: sectionId('6.1'), number: '6.1', title: 'Ventana de años permitidos',
+          id: sectionId('6.1'), number: '6.1', title: 'Años permitidos y cierre de ejercicio',
           blocks: [
-            { type: 'p', text: 'La ventana va desde el año actual menos 5 hasta el año anterior. El año en curso no se carga como dato anual porque no está cerrado; para ese año use la Proyección Financiera [[10]].' },
-            {
-              type: 'table', head: ['Año actual (Chile)', 'Ejercicios que se pueden cargar'], rows: [
-                [String(cy), win],
-                [String(next), `${next - 5} a ${next - 1}`],
-              ],
-            },
-            { type: 'p', text: 'El ejercicio recién cerrado se habilita el 1 de enero. Los años que quedan fuera de la ventana se conservan en solo lectura.' },
+            { type: 'p', text: `Puede cargar cualquier año hasta el año en curso (${cy}), con un máximo de 5 ejercicios consecutivos. Para agregar uno nuevo cuando ya tiene 5, elimine primero el más antiguo. Un ejercicio solo se puede cerrar cuando el año terminó: el ${cy} se podrá cerrar a partir del 1 de enero de ${next}.` },
             { type: 'p', text: 'El cambio de año no es automático: cuando termine de cargar el ejercicio, pulse «Cerrar ejercicio» en Datos Financieros y confirme. Desde ese momento el Informe Financiero Anual pasa a ese ejercicio, la Proyección Financiera al año siguiente y el Presupuesto Financiero al subsiguiente, y las proyecciones a 10 años le ofrecen actualizarse a esa base. Mientras no lo cierre, la empresa sigue trabajando con el último ejercicio cerrado. Un cierre hecho por error se puede reabrir mientras el ejercicio no se haya usado en un informe ni con el asistente IA.' },
           ],
         },
@@ -673,7 +652,8 @@ export function buildManual(cy: number) {
               ['El RUT ingresado no es válido', 'Dígito verificador incorrecto', 'Revise el RUT en un documento oficial'],
               ['Ya existe una empresa registrada con esta identificación fiscal', 'El RUT está en otra cuenta', 'Contacte al administrador'],
               ['La razón social y el RUT no se pueden modificar...', 'La empresa ya tiene informes o años consolidados', 'Pida el cambio al administrador'],
-              ['Solo se pueden cargar ejercicios cerrados entre AAAA y AAAA', 'Año fuera de la ventana', 'Cargue solo años de la ventana [[6.1]]'],
+              ['No se pueden cargar ejercicios futuros...', 'El año es posterior al año en curso', 'Cargue años hasta el año en curso [[6.1]]'],
+              ['Ya tienes los 5 ejercicios permitidos...', 'La empresa ya tiene 5 ejercicios', 'Elimine el más antiguo y vuelva a agregar [[5.2]]'],
               ['El ejercicio AAAA ya fue incluido en un informe...', 'Año consolidado', 'Pida al administrador que habilite la edición'],
               ['Tu suscripción venció... modo solo lectura', 'Pasó el 31 de diciembre', 'Pida la renovación al administrador'],
               ['Error al generar el informe. Verifica que haya datos financieros completos', 'Faltan datos clave del año', 'Complete balance y resultados, guarde y reintente'],
